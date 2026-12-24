@@ -6,215 +6,239 @@ import {
   LinearScale,
   PointElement,
   LineElement,
-  Title,
+  Filler,
   Tooltip,
   Legend,
 } from 'chart.js';
-import { BrowserRouter as Router, Routes, Route, Link, Navigate } from 'react-router-dom';
+import { Line } from 'react-chartjs-2';
+import { BrowserRouter as Router, Routes, Route, NavLink, Navigate } from 'react-router-dom';
 
 import './App.css';
-import SensorStatusCard from './components/SensorStatusCard';
-import PumpControlCard from './components/PumpControlCard';
-import WeatherInfoCard from './components/WeatherInfoCard';
-import ChartCard from './components/ChartCard';
+import './Dashboard.css';
 import AboutUs from './components/AboutUs';
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend);
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Filler, Tooltip, Legend);
 
 const BACKEND_URL = 'https://smartbackend-ryil.onrender.com';
+const DRY = 700; // same thresholds as server.js
+const WET = 400;
+
+const show = (value, unit = '') => (value === null || value === undefined ? '--' : `${value}${unit}`);
+const time = (value) =>
+  value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '--';
+
+const soilState = (value) => {
+  if (value === null || value === undefined) {
+    return { tone: 'idle', label: 'No data', advice: 'Waiting for the first sensor reading.' };
+  }
+  if (value > DRY) return { tone: 'bad', label: 'Dry', advice: 'Soil is dry. Irrigation is recommended now.' };
+  if (value < WET) return { tone: 'info', label: 'Wet', advice: 'Soil is wet. Keep the pump off.' };
+  return { tone: 'good', label: 'Optimal', advice: 'Moisture is in the healthy range. No action needed.' };
+};
+
+const Stat = ({ title, value, note, tone }) => (
+  <div className="sd-card sd-stat">
+    <span className="sd-label">{title}</span>
+    <strong className="sd-value">{value}</strong>
+    <span className={`sd-pill sd-${tone}`}>{note}</span>
+  </div>
+);
+
+const Trend = ({ title, history, field, color, fill, lines = [] }) => {
+  const recent = history.slice(-30);
+  const data = {
+    labels: recent.map((d) => time(d.timestamp)),
+    datasets: [
+      {
+        label: title,
+        data: recent.map((d) => d[field]),
+        borderColor: color,
+        backgroundColor: fill,
+        fill: true,
+        tension: 0.35,
+        pointRadius: 2,
+      },
+      ...lines.map((line) => ({
+        label: line.label,
+        data: recent.map(() => line.value),
+        borderColor: line.color,
+        borderDash: [6, 6],
+        borderWidth: 1.5,
+        pointRadius: 0,
+      })),
+    ],
+  };
+  const options = {
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: false,
+    interaction: { mode: 'index', intersect: false },
+    plugins: { legend: { display: lines.length > 0, position: 'bottom' } },
+    scales: {
+      x: { grid: { display: false }, ticks: { maxTicksLimit: 6, maxRotation: 0 } },
+      y: { grid: { color: '#eef2ef' } },
+    },
+  };
+
+  return (
+    <div className="sd-card">
+      <h2>{title}</h2>
+      <div className="sd-chart">
+        <Line data={data} options={options} />
+      </div>
+    </div>
+  );
+};
 
 const Dashboard = () => {
-  const [loadingDashboard, setLoadingDashboard] = useState(true);
-  const [latestData, setLatestData] = useState({
-    soilMoisture: null,
-    pumpStatus: 'OFF',
-    temperature: null,
-    humidity: null,
-    timestamp: null,
-    lastPumpCommandTime: 0,
-    pumpCooldownSeconds: 0,
-    automationEnabled: false,
-  });
-  const [historyData, setHistoryData] = useState([]);
-  const [weatherData, setWeatherData] = useState({
-    temperature: 'N/A',
-    description: 'N/A',
-    icon: null,
-    city: 'N/A',
-    humidity: 'N/A',
-    wind_speed: 'N/A',
-    timestamp: null,
-  });
-  const [error, setError] = useState(null);
-  const [cooldownRemaining, setCooldownRemaining] = useState(0);
+  const [latest, setLatest] = useState({});
+  const [history, setHistory] = useState([]);
+  const [weather, setWeather] = useState({});
+  const [offline, setOffline] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const [message, setMessage] = useState('');
 
-  const fetchLatestData = async () => {
+  const fetchAll = async () => {
     try {
-      const response = await axios.get(`${BACKEND_URL}/api/data/latest`);
-      setLatestData(response.data);
-      setError(null);
+      const [a, b, c] = await Promise.all([
+        axios.get(`${BACKEND_URL}/api/data/latest`),
+        axios.get(`${BACKEND_URL}/api/data/history`),
+        axios.get(`${BACKEND_URL}/api/weather/latest`),
+      ]);
+      setLatest(a.data);
+      setHistory(b.data);
+      setWeather(c.data);
+      setOffline(false);
     } catch (err) {
-      console.error('Error fetching latest sensor data:', err);
-      setError('Could not reach the server. Retrying...');
-    }
-  };
-
-  const fetchHistoryData = async () => {
-    try {
-      const response = await axios.get(`${BACKEND_URL}/api/data/history`);
-      setHistoryData(response.data);
-    } catch (err) {
-      console.error('Error fetching history data:', err);
-    } finally {
-      setLoadingDashboard(false);
-    }
-  };
-
-  const fetchWeatherData = async () => {
-    try {
-      const response = await axios.get(`${BACKEND_URL}/api/weather/latest`);
-      setWeatherData(response.data);
-    } catch (err) {
-      console.error('Error fetching weather data:', err);
+      console.error('Error fetching data:', err);
+      setOffline(true);
     }
   };
 
   useEffect(() => {
-    const fetchAll = () => {
-      fetchLatestData();
-      fetchHistoryData();
-      fetchWeatherData();
-    };
     fetchAll();
-    const intervalId = setInterval(fetchAll, 5000);
-    return () => clearInterval(intervalId);
+    const poll = setInterval(fetchAll, 5000);
+    const clock = setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      clearInterval(poll);
+      clearInterval(clock);
+    };
   }, []);
-
-  useEffect(() => {
-    let timer;
-    if (latestData.lastPumpCommandTime && latestData.pumpCooldownSeconds > 0) {
-      const startTime = latestData.lastPumpCommandTime;
-      const durationMs = latestData.pumpCooldownSeconds * 1000;
-
-      const updateCooldown = () => {
-        const remaining = Math.max(0, durationMs - (Date.now() - startTime));
-        setCooldownRemaining(Math.ceil(remaining / 1000));
-        if (remaining <= 0) clearInterval(timer);
-      };
-
-      updateCooldown();
-      timer = setInterval(updateCooldown, 1000);
-    } else {
-      setCooldownRemaining(0);
-    }
-    return () => clearInterval(timer);
-  }, [latestData.lastPumpCommandTime, latestData.pumpCooldownSeconds]);
 
   const sendPumpCommand = async (action) => {
     try {
-      const response = await axios.post(`${BACKEND_URL}/api/command`, { action });
-      if (response.data.success) {
-        alert(`Command '${action}' sent successfully!`);
-        fetchLatestData();
-      } else {
-        alert(`Failed to send command: ${response.data.message}`);
-      }
+      await axios.post(`${BACKEND_URL}/api/command`, { action });
+      setMessage('Command sent.');
+      fetchAll();
     } catch (err) {
       console.error('Error sending command:', err);
-      alert('Failed to send command due to a network error.');
+      setMessage('Could not send the command.');
     }
   };
 
-  const timeLabels = historyData.map((d) =>
-    new Date(d.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-  );
-
-  const axis = (text) => ({
-    title: { display: true, text, color: '#333', font: { size: 16, family: 'Jost, sans-serif', weight: 'bold' } },
-    ticks: { color: '#555', font: { family: 'Jost, sans-serif' } },
-    grid: { color: 'rgba(0, 0, 0, 0.05)' },
-  });
-
-  const chartOptions = (yTitle) => ({
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: { position: 'top', labels: { color: '#333', font: { size: 14, family: 'Jost, sans-serif' } } },
-      tooltip: { mode: 'index', intersect: false },
-    },
-    scales: { x: axis('Time'), y: axis(yTitle) },
-  });
-
-  const chartData = (label, key, color) => ({
-    labels: timeLabels,
-    datasets: [
-      {
-        label,
-        data: historyData.map((d) => d[key]),
-        borderColor: color,
-        backgroundColor: color,
-        tension: 0.3,
-        pointRadius: 5,
-        pointHoverRadius: 7,
-      },
-    ],
-  });
-
-  if (loadingDashboard) {
-    return <div className="loading-state">Loading dashboard (this can take a minute)...</div>;
-  }
+  const soil = soilState(latest.soilMoisture);
+  const pumpOn = latest.pumpStatus === 'ON';
+  const wait = latest.lastPumpCommandTime
+    ? Math.max(0, Math.ceil(latest.pumpCooldownSeconds - (now - latest.lastPumpCommandTime) / 1000))
+    : 0;
+  const fresh = latest.timestamp && now - new Date(latest.timestamp).getTime() < 30000;
+  const status = offline ? 'Connecting to server...' : fresh ? 'Live' : 'Waiting for sensor data';
 
   return (
-    <main>
-      <p style={{ textAlign: 'center' }}>Demo mode: sensor readings are simulated.</p>
-      {error && <div className="error-state">{error}</div>}
-
-      <div className="top-row-container">
-        <SensorStatusCard latestData={latestData} />
-        <PumpControlCard
-          latestData={latestData}
-          sendPumpCommand={sendPumpCommand}
-          cooldownRemaining={cooldownRemaining}
-        />
-        <WeatherInfoCard weatherData={weatherData} />
+    <div className="sd-page">
+      <div className="sd-top">
+        <div>
+          <h1>Farm overview</h1>
+          <p>Last reading: {time(latest.timestamp)}</p>
+        </div>
+        <div className="sd-badges">
+          <span className={`sd-pill ${fresh && !offline ? 'sd-good' : 'sd-idle'}`}>{status}</span>
+          <span className="sd-pill sd-warn">Demo mode: simulated readings</span>
+        </div>
       </div>
 
-      <div className="history-charts-container">
-        <ChartCard
-          title="Soil Moisture Readings Over Time"
-          chartData={chartData('Soil Moisture', 'soilMoisture', 'rgb(75, 192, 192)')}
-          chartOptions={chartOptions('Moisture (Lower = Wetter)')}
-        />
-        <ChartCard
-          title="Temperature Readings Over Time"
-          chartData={chartData('Temperature (°C)', 'temperature', 'rgb(255, 99, 132)')}
-          chartOptions={chartOptions('Temperature (°C)')}
-        />
-        <ChartCard
-          title="Humidity Readings Over Time"
-          chartData={chartData('Humidity (%)', 'humidity', 'rgb(54, 162, 235)')}
-          chartOptions={chartOptions('Humidity (%)')}
+      <div className="sd-stats">
+        <Stat title="Soil moisture" value={show(latest.soilMoisture)} note={soil.label} tone={soil.tone} />
+        <Stat title="Temperature" value={show(latest.temperature, '°C')} note="Sensor" tone="idle" />
+        <Stat title="Humidity" value={show(latest.humidity, '%')} note="Sensor" tone="idle" />
+        <Stat
+          title="Water pump"
+          value={latest.pumpStatus || '--'}
+          note={latest.automationEnabled ? 'Automation on' : 'Automation off'}
+          tone={latest.automationEnabled ? 'good' : 'idle'}
         />
       </div>
-    </main>
+
+      <div className="sd-main">
+        <Trend
+          title="Soil moisture (lower = wetter)"
+          history={history}
+          field="soilMoisture"
+          color="#15803d"
+          fill="rgba(21, 128, 61, 0.10)"
+          lines={[
+            { label: 'Dry limit', value: DRY, color: '#dc2626' },
+            { label: 'Wet limit', value: WET, color: '#2563eb' },
+          ]}
+        />
+        <div className="sd-side">
+          <div className={`sd-card sd-advice sd-${soil.tone}`}>
+            <h2>Recommendation</h2>
+            <p>{soil.advice}</p>
+          </div>
+          <div className="sd-card">
+            <h2>Pump control</h2>
+            <div className="sd-buttons">
+              <button className="sd-on" disabled={pumpOn || wait > 0} onClick={() => sendPumpCommand('TURN_PUMP_ON')}>
+                Turn on
+              </button>
+              <button className="sd-off" disabled={!pumpOn || wait > 0} onClick={() => sendPumpCommand('TURN_PUMP_OFF')}>
+                Turn off
+              </button>
+            </div>
+            <p className="sd-label">{wait > 0 ? `Please wait ${wait}s` : message}</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="sd-bottom">
+        <div className="sd-card sd-weather">
+          <h2>Weather in {weather.city || 'Nairobi'}</h2>
+          <div className="sd-weather-now">
+            {weather.icon && (
+              <img src={`https://openweathermap.org/img/wn/${weather.icon}@2x.png`} alt="" />
+            )}
+            <strong className="sd-value">{show(weather.temperature && Math.round(weather.temperature), '°C')}</strong>
+          </div>
+          <p>{weather.description || 'Loading weather...'}</p>
+          <p className="sd-label">
+            Humidity {show(weather.humidity, '%')} · Wind {show(weather.wind_speed, ' m/s')}
+          </p>
+        </div>
+        <Trend title="Temperature (°C)" history={history} field="temperature" color="#ea580c" fill="rgba(234, 88, 12, 0.10)" />
+        <Trend title="Humidity (%)" history={history} field="humidity" color="#2563eb" fill="rgba(37, 99, 235, 0.10)" />
+      </div>
+    </div>
   );
 };
 
 const App = () => (
   <Router>
-    <div className="App">
-      <header className="App-header">
-        <h1>Smart Irrigation Dashboard</h1>
-        <nav className="main-nav">
-          <Link to="/">Dashboard</Link>
-          <Link to="/about">About Us</Link>
+    <div className="sd-layout">
+      <aside className="sd-sidebar">
+        <div className="sd-brand">🌱 Smart Irrigation</div>
+        <nav>
+          <NavLink to="/" end>Dashboard</NavLink>
+          <NavLink to="/about">About Us</NavLink>
         </nav>
-      </header>
-      <Routes>
-        <Route path="/" element={<Dashboard />} />
-        <Route path="/about" element={<AboutUs />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      </aside>
+      <div className="sd-content">
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/about" element={<AboutUs />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </div>
     </div>
   </Router>
 );
